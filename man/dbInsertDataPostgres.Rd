@@ -25,7 +25,7 @@ dbInsertDataPostgres(
 
 \item{chunk.size}{Integer, number of rows per chunk. Default is `10000`.}
 
-\item{overwrite}{Logical; whether to overwrite an existing table. Default is `FALSE`.}
+\item{overwrite}{Logical; whether to clear existing rows before inserting. Default is `FALSE`.}
 
 \item{verbose}{Logical; whether to print progress messages. Default is `TRUE`.}
 }

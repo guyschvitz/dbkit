@@ -9,7 +9,7 @@
 #'
 #' Transaction log columns:
 #' \describe{
-#'   \item{operation}{Type of operation ("insert", "commit", "rollback", "delete").}
+#'   \item{operation}{Type of operation ("insert", "commit", "rollback", "truncate").}
 #'   \item{chunk}{Chunk number (if applicable).}
 #'   \item{rows}{Number of rows inserted or affected.}
 #'   \item{start_row}{First row index of the chunk (if applicable).}
@@ -19,12 +19,18 @@
 #'   \item{timestamp}{Time the operation was logged (POSIXct, UTC).}
 #' }
 #'
+#' @section Overwriting:
+#' With `overwrite = TRUE`, existing rows are cleared with `TRUNCATE TABLE` inside
+#' the same transaction as the inserts, so a failed insert restores them.
+#' `TRUNCATE` needs `ALTER` permission on the table, fails if the table is
+#' referenced by a foreign key, and resets any identity column to its seed.
+#'
 #' @param conn A valid SQL Server connection object (from \pkg{DBI}).
 #' @param new.data A non-empty `data.frame` to insert.
 #' @param schema.name A non-empty character string specifying the target schema name.
 #' @param table.name A non-empty character string specifying the target table name.
 #' @param chunk.size Integer, number of rows per chunk. Default is `10000`.
-#' @param overwrite Logical; whether to overwrite an existing table. Default is `FALSE`.
+#' @param overwrite Logical; whether to clear existing rows before inserting. Default is `FALSE`.
 #' @param verbose Logical; whether to print progress messages. Default is `TRUE`.
 #'
 #' @return A `data.frame` transaction log.
@@ -63,70 +69,71 @@ dbInsertDataMssql <- function(
   }
   chunk.size <- as.integer(chunk.size)
   if (is.na(chunk.size) || chunk.size <= 0) stop("Argument 'chunk.size' must be a positive integer")
-
+  
   # Construct table identifiers
   table.id <- DBI::Id(schema = schema.name, table = table.name)
   table.str <- qualifyTableMs(schema.name, table.name)
-
+  
   total.rows <- nrow(new.data)
   num.chunks <- ceiling(total.rows / chunk.size)
   log.df <- data.frame()
-
+  
   if (verbose) {
     message(glue::glue("Inserting {format(total.rows, big.mark = ',')} records in {num.chunks} chunks to {table.str}"))
   }
-
+  
   # Start main transaction
   DBI::dbBegin(conn)
-
+  
   # Track if we need to rollback
   transaction.failed <- FALSE
   error.message <- NULL
-
-  # Handle overwrite by deleting existing data
+  
+  # Handle overwrite by truncating existing data (DELETE logs every row and can
+  # fail on large tables). TRUNCATE is rolled back with the transaction.
   if (overwrite && !transaction.failed) {
     if (DBI::dbExistsTable(conn, table.id)) {
       if (verbose) {
-        message("Overwrite=TRUE: clearing existing table data")
+        message("Overwrite=TRUE: truncating existing table data")
       }
-
+      
       result <- try({
-        rows.deleted <- DBI::dbExecute(conn, glue::glue("DELETE FROM {table.str}"))
-
+        DBI::dbExecute(conn, glue::glue("TRUNCATE TABLE {table.str}"))
+        
         if (verbose) {
-          message(glue::glue("Deleted {format(rows.deleted, big.mark = ',')} existing rows"))
+          message("Truncated existing table data")
         }
-
+        
         log.df <- rbind(log.df, data.frame(
-          operation = "delete",
+          operation = "truncate",
           chunk = NA,
-          rows = rows.deleted,
+          rows = NA_integer_,
           start_row = NA,
           end_row = NA,
           status = "success",
-          message = "existing data cleared",
+          message = "existing data cleared via TRUNCATE",
           timestamp = Sys.time(),
           stringsAsFactors = FALSE
         ))
-        rows.deleted
+        TRUE
       }, silent = TRUE)
-
+      
       if (inherits(result, "try-error")) {
         transaction.failed <- TRUE
-        error.message <- paste("Failed to clear existing table data:", attr(result, "condition")$message)
+        error.message <- paste("Failed to truncate table:", conditionMessage(attr(result, "condition")))
       }
     } else if (verbose) {
       message("Table doesn't exist, will be created on first chunk")
     }
   }
-
+  
   # Insert data in chunks
   if (!transaction.failed) {
     for (i in seq_len(num.chunks)) {
       start.row <- (i - 1L) * chunk.size + 1L
       end.row <- min(i * chunk.size, total.rows)
       chunk.df <- new.data[start.row:end.row, , drop = FALSE]
-
+      
       result <- try({
         DBI::dbWriteTable(
           conn,
@@ -135,12 +142,12 @@ dbInsertDataMssql <- function(
           overwrite = FALSE,
           append = TRUE
         )
-
+        
         if (verbose) {
           message(glue::glue("Inserted chunk {i}/{num.chunks} (rows {format(start.row, big.mark = ',')}-{format(end.row, big.mark = ',')})"))
         }
-
-        log.df <<- rbind(log.df, data.frame(
+        
+        log.df <- rbind(log.df, data.frame(
           operation = "insert",
           chunk = i,
           rows = nrow(chunk.df),
@@ -153,11 +160,11 @@ dbInsertDataMssql <- function(
         ))
         TRUE
       }, silent = TRUE)
-
+      
       if (inherits(result, "try-error")) {
         transaction.failed <- TRUE
-        error.message <- paste(glue::glue("Failed to insert chunk {i}:"), attr(result, "condition")$message)
-
+        error.message <- paste(glue::glue("Failed to insert chunk {i}:"), conditionMessage(attr(result, "condition")))
+        
         log.df <- rbind(log.df, data.frame(
           operation = "insert",
           chunk = i,
@@ -173,7 +180,7 @@ dbInsertDataMssql <- function(
       }
     }
   }
-
+  
   # Commit or rollback based on success
   if (!transaction.failed) {
     DBI::dbCommit(conn)
@@ -188,7 +195,7 @@ dbInsertDataMssql <- function(
       timestamp = Sys.time(),
       stringsAsFactors = FALSE
     ))
-
+    
     if (verbose) {
       message(glue::glue("Successfully committed {format(total.rows, big.mark = ',')} rows"))
     }
@@ -205,11 +212,11 @@ dbInsertDataMssql <- function(
       timestamp = Sys.time(),
       stringsAsFactors = FALSE
     ))
-
+    
     if (verbose) {
       message(glue::glue("Transaction rolled back: {error.message}"))
     }
   }
-
+  
   return(log.df)
 }

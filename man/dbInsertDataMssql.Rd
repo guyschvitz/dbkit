@@ -25,7 +25,7 @@ dbInsertDataMssql(
 
 \item{chunk.size}{Integer, number of rows per chunk. Default is `10000`.}
 
-\item{overwrite}{Logical; whether to overwrite an existing table. Default is `FALSE`.}
+\item{overwrite}{Logical; whether to clear existing rows before inserting. Default is `FALSE`.}
 
 \item{verbose}{Logical; whether to print progress messages. Default is `TRUE`.}
 }
@@ -43,7 +43,7 @@ a chunk insert or transaction event.
 
 Transaction log columns:
 \describe{
-  \item{operation}{Type of operation ("insert", "commit", "rollback", "delete").}
+  \item{operation}{Type of operation ("insert", "commit", "rollback", "truncate").}
   \item{chunk}{Chunk number (if applicable).}
   \item{rows}{Number of rows inserted or affected.}
   \item{start_row}{First row index of the chunk (if applicable).}
@@ -53,6 +53,14 @@ Transaction log columns:
   \item{timestamp}{Time the operation was logged (POSIXct, UTC).}
 }
 }
+\section{Overwriting}{
+
+With `overwrite = TRUE`, existing rows are cleared with `TRUNCATE TABLE` inside
+the same transaction as the inserts, so a failed insert restores them.
+`TRUNCATE` needs `ALTER` permission on the table, fails if the table is
+referenced by a foreign key, and resets any identity column to its seed.
+}
+
 \examples{
 \dontrun{
 log.df <- dbInsertDataMssql(

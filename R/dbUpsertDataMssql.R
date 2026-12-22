@@ -66,25 +66,25 @@ dbUpsertDataMssql <- function(
   if (!is.character(key.cols) || length(key.cols) == 0) stop("key.cols must be non-empty character vector")
   if (!timestamp.col %in% names(new.data)) stop(glue::glue("Timestamp column '{timestamp.col}' not found"))
   if (!keep %in% c("first", "last")) stop("keep must be 'first' or 'last'")
-
+  
   log.df <- data.frame()
   if (is.null(schema.name)) {
     schema.name <- "dbo"
   }
-
+  
   # Force timestamps into UTC
   if (inherits(new.data[[timestamp.col]], "POSIXt")) {
     attr(new.data[[timestamp.col]], "tzone") <- "UTC"
   }
-
+  
   table.id <- DBI::Id(schema = schema.name, table = table.name)
   table.exists <- DBI::dbExistsTable(conn, table.id)
-
+  
   # Properly quoted target table string
   table.str <- qualifyTableMs(schema.name, table.name)
-
+  
   if (!table.exists) {
-    rows.inserted <- dbInsertDataMssql(
+    insert.log.df <- dbInsertDataMssql(
       conn = conn,
       new.data = new.data,
       schema.name = schema.name,
@@ -93,7 +93,11 @@ dbUpsertDataMssql <- function(
       overwrite = TRUE,
       verbose = verbose
     )
-
+    
+    if (any(insert.log.df$status == "failed")) {
+      stop("Failed to insert data into new table: ", insert.log.df$message[nrow(insert.log.df)])
+    }
+    
     log.df <- rbind(log.df, data.frame(
       operation = "insert_new_table",
       chunk = NA,
@@ -104,31 +108,31 @@ dbUpsertDataMssql <- function(
       message = "table created and data inserted",
       timestamp = Sys.time()
     ))
-
+    
   } else {
-
+    
     # Staging (temp) table name
     temp.table.name <- sprintf("%s%s", table.name, format(Sys.time(), "%Y%m%d%H%M"))
     temp.table.id <- DBI::Id(schema = schema.name, table = temp.table.name)
     temp.table.str <- qualifyTableMs(schema.name, temp.table.name)
-
+    
     # Create temp table as an empty copy of the target table to ensure schema compatibility
     create.temp.sql <- glue::glue("
     SELECT TOP 0 *
     INTO {temp.table.str}
     FROM {table.str}
   ")
-
+    
     tryCatch({
       DBI::dbExecute(conn, glue::glue("DROP TABLE IF EXISTS {temp.table.str}"))
       DBI::dbExecute(conn, create.temp.sql)
       if (verbose) message(glue::glue("Created temporary table {temp.table.str} as empty copy of {table.str}"))
     }, error = function(e) {
-      stop(glue::glue("Failed to create temporary table: {e$message}"))
+      stop(glue::glue("Failed to create temporary table: {conditionMessage(e)}"))
     })
-
+    
     # Insert data into the temp table
-    dbInsertDataMssql(
+    insert.log.df <- dbInsertDataMssql(
       conn = conn,
       new.data = new.data,
       schema.name = schema.name,
@@ -137,16 +141,21 @@ dbUpsertDataMssql <- function(
       overwrite = TRUE,
       verbose = verbose
     )
-
+    
+    if (any(insert.log.df$status == "failed")) {
+      try(DBI::dbRemoveTable(conn, temp.table.id), silent = TRUE)
+      stop("Failed to insert data into staging table: ", insert.log.df$message[nrow(insert.log.df)])
+    }
+    
     # Define SQL join operators and identifiers
     timestamp.comparison <- if (keep == "last") ">" else "<"
-
+    
     # Quote column identifiers
     join.condition <- paste(
       sprintf("target.%s = source.%s", quoteIdentMs(key.cols), quoteIdentMs(key.cols)),
       collapse = " AND "
     )
-
+    
     non.key.cols <- setdiff(names(new.data), key.cols)
     update.clause <- paste(
       sprintf("target.%s = source.%s", quoteIdentMs(non.key.cols), quoteIdentMs(non.key.cols)),
@@ -154,7 +163,7 @@ dbUpsertDataMssql <- function(
     )
     col.list <- paste(quoteIdentMs(names(new.data)), collapse = ", ")
     source.col.list <- paste(paste0("source.", quoteIdentMs(names(new.data))), collapse = ", ")
-
+    
     # Main SQL upsert merge statement
     merge.sql <- glue::glue("
     MERGE {table.str} AS target
@@ -167,13 +176,13 @@ dbUpsertDataMssql <- function(
       VALUES ({source.col.list})
     OUTPUT $action AS action_type;
   ")
-
+    
     # Merge operation
     merge.result <- DBI::dbGetQuery(conn, merge.sql)
-
+    
     total.inserted <- sum(merge.result$action_type == "INSERT", na.rm = TRUE)
     total.updated <- sum(merge.result$action_type == "UPDATE", na.rm = TRUE)
-
+    
     log.df <- rbind(log.df, data.frame(
       operation = "merge",
       chunk = NA,
@@ -184,7 +193,7 @@ dbUpsertDataMssql <- function(
       message = glue::glue("inserted={total.inserted}, updated={total.updated}"),
       timestamp = Sys.time()
     ))
-
+    
     if (DBI::dbExistsTable(conn, temp.table.id)) {
       DBI::dbRemoveTable(conn, temp.table.id)
       log.df <- rbind(log.df, data.frame(
@@ -199,6 +208,6 @@ dbUpsertDataMssql <- function(
       ))
     }
   }
-
+  
   return(log.df)
 }

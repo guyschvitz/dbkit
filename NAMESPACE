@@ -13,23 +13,27 @@ export(qualifyTableMs)
 export(qualifyTablePg)
 export(quoteIdentMs)
 export(quoteIdentPg)
-importFrom(DBI,Id)
-importFrom(DBI,dbBegin)
-importFrom(DBI,dbCommit)
-importFrom(DBI,dbConnect)
-importFrom(DBI,dbExecute)
-importFrom(DBI,dbExistsTable)
-importFrom(DBI,dbGetQuery)
-importFrom(DBI,dbIsValid)
-importFrom(DBI,dbRemoveTable)
-importFrom(DBI,dbRollback)
-importFrom(DBI,dbWriteTable)
+importFrom(DBI,
+  Id,
+  dbBegin,
+  dbCommit,
+  dbConnect,
+  dbExecute,
+  dbExistsTable,
+  dbGetQuery,
+  dbIsValid,
+  dbRemoveTable,
+  dbRollback,
+  dbWriteTable
+)
 importFrom(RPostgres,Postgres)
 importFrom(glue,glue)
 importFrom(odbc,odbc)
-importFrom(sf,st_as_sfc)
-importFrom(sf,st_as_text)
-importFrom(sf,st_crs)
-importFrom(sf,st_drop_geometry)
-importFrom(sf,st_geometry)
-importFrom(sf,st_sf)
+importFrom(sf,
+  st_as_sfc,
+  st_as_text,
+  st_crs,
+  st_drop_geometry,
+  st_geometry,
+  st_sf
+)
